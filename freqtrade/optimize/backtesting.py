@@ -385,10 +385,11 @@ class Backtesting:
         self._load_bt_data_detail()
         self.price_pair_prec = {}
 
+        infer_price_tick = self.exchange.infer_historical_price_tick()
         for pair in self.pairlists.whitelist:
             if pair in data:
-                # Load price precision logic
-                self.price_pair_prec[pair] = get_tick_size_over_time(data[pair])
+                if infer_price_tick:
+                    self.price_pair_prec[pair] = get_tick_size_over_time(data[pair])
                 self.available_pairs.append(pair)
         return data, self.timerange
 

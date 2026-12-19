@@ -298,71 +298,74 @@ class BaseReinforcementLearningModel(IFreqaiModel):
 
         return output
 
+    def _ohlc_column_maps(self, pair: str) -> tuple[dict[str, str], dict[str, str]]:
+        """Recognize the current raw-price names and the legacy pair-prefixed names."""
+        pair = pair.replace(":", "")
+        tf = self.config["timeframe"]
+        columns = ("open", "low", "high", "close")
+        return (
+            {f"%-raw_{column}": column for column in columns},
+            {f"%-{pair}raw_{column}_{tf}": column for column in columns},
+        )
+
     def build_ohlc_price_dataframes(
         self, data_dictionary: dict, pair: str, dk: FreqaiDataKitchen
     ) -> tuple[DataFrame, DataFrame]:
-        """Builds the train prices and test prices for the environment."""
-
-        pair = pair.replace(":", "")
+        """Keep execution prices separate from the train and validation features."""
         train_df = data_dictionary["train_features"]
         test_df = data_dictionary["test_features"]
+        current, legacy = self._ohlc_column_maps(pair)
+        common = set(train_df.columns)
+        if not test_df.empty:
+            common.intersection_update(test_df.columns)
 
-        # price data for model training and evaluation
-        tf = self.config["timeframe"]
-        rename_dict = {
-            "%-raw_open": "open",
-            "%-raw_low": "low",
-            "%-raw_high": "high",
-            "%-raw_close": "close",
-        }
-        rename_dict_old = {
-            f"%-{pair}raw_open_{tf}": "open",
-            f"%-{pair}raw_low_{tf}": "low",
-            f"%-{pair}raw_high_{tf}": "high",
-            f"%-{pair}raw_close_{tf}": "close",
-        }
-
-        prices_train = train_df.filter(rename_dict.keys(), axis=1)
-        prices_train_old = train_df.filter(rename_dict_old.keys(), axis=1)
-        if prices_train.empty or not prices_train_old.empty:
-            if not prices_train_old.empty:
-                prices_train = prices_train_old
-                rename_dict = rename_dict_old
+        if legacy.keys() <= common:
+            rename = legacy
             logger.warning(
-                "Reinforcement learning module didn't find the correct raw prices "
-                "assigned in feature_engineering_standard(). "
-                "Please assign them with:\n"
-                'dataframe["%-raw_close"] = dataframe["close"]\n'
-                'dataframe["%-raw_open"] = dataframe["open"]\n'
-                'dataframe["%-raw_high"] = dataframe["high"]\n'
-                'dataframe["%-raw_low"] = dataframe["low"]\n'
-                "inside `feature_engineering_standard()"
+                "Reinforcement learning found legacy price columns for %s. "
+                "Use %%-raw_open, %%-raw_high, %%-raw_low and %%-raw_close instead.",
+                pair,
             )
-        elif prices_train.empty:
+        elif current.keys() <= common:
+            rename = current
+        else:
             raise OperationalException(
-                "No prices found, please follow log warning instructions to correct the strategy."
+                "Reinforcement learning requires %-raw_open, %-raw_high, %-raw_low "
+                "and %-raw_close in feature_engineering_standard()."
             )
 
-        prices_train = prices_train.rename(columns=rename_dict)
+        prices_train = train_df.filter(rename).rename(columns=rename)
+        prices_test = test_df.filter(rename).rename(columns=rename)
 
-        prices_test = test_df.filter(rename_dict.keys(), axis=1)
-        prices_test = prices_test.rename(columns=rename_dict)
-
-        train_df = self.drop_ohlc_from_df(train_df, dk)
-        test_df = self.drop_ohlc_from_df(test_df, dk)
+        # The scaler, training and evaluation environments all consume the
+        # dictionary, not the local variables above. Keep those inputs in
+        # sync with the feature list that inference uses.
+        data_dictionary["train_features"] = self.drop_ohlc_from_df(train_df, dk)
+        data_dictionary["test_features"] = self.drop_ohlc_from_df(test_df, dk)
 
         return prices_train, prices_test
 
-    def drop_ohlc_from_df(self, df: DataFrame, dk: FreqaiDataKitchen):
-        """Given a dataframe, drop the ohlc data"""
-        drop_list = ["%-raw_open", "%-raw_low", "%-raw_high", "%-raw_close"]
+    def drop_ohlc_from_df(self, df: DataFrame, dk: FreqaiDataKitchen) -> DataFrame:
+        """Remove execution-only prices without changing the supplied frame or list."""
+        if not self.rl_config.get("drop_ohlc_from_features", False):
+            return df
 
-        if self.rl_config["drop_ohlc_from_features"]:
-            df = df.drop(drop_list, axis=1)
-            feature_list = dk.training_features_list
-            dk.training_features_list = [e for e in feature_list if e not in drop_list]
+        current, legacy = self._ohlc_column_maps(dk.pair)
+        drop = current.keys() | legacy.keys()
+        dk.training_features_list = [name for name in dk.training_features_list if name not in drop]
+        # At inference filter_features may already have selected the shorter list.
+        return df.drop(columns=sorted(drop), errors="ignore")
 
-        return df
+    def check_if_feature_list_matches_strategy(self, dk: FreqaiDataKitchen) -> None:
+        if self.rl_config.get("drop_ohlc_from_features", False):
+            # Cache validation starts from all strategy features, but persisted
+            # model metadata lists only the observations the policy actually saw.
+            current, legacy = self._ohlc_column_maps(dk.pair)
+            drop = current.keys() | legacy.keys()
+            dk.training_features_list = [
+                name for name in dk.training_features_list if name not in drop
+            ]
+        super().check_if_feature_list_matches_strategy(dk)
 
     def load_model_from_disk(self, dk: FreqaiDataKitchen) -> Any:
         """

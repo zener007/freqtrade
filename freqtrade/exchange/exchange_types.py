@@ -42,6 +42,7 @@ class FtHas(TypedDict, total=False):
     always_require_api_keys: bool
     # allow disabling of parallel download-data for specific exchanges
     download_data_parallel_quick: bool
+    bounded_ohlcv_history: bool
     # Tickers
     tickers_have_quoteVolume: bool
     tickers_have_percentage: bool

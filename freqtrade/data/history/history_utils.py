@@ -423,6 +423,14 @@ def refresh_backtest_ohlcv_data(
         "Downloading %s.", ", ".join(f'"{tf} {ct}"' for tf, ct in timeframes_with_candletype)
     )
 
+    # Latest-candle batching cannot carry an explicit end. Exchanges with a
+    # bounded history path must use it for such ranges.
+    use_bounded_history = (
+        timerange is not None
+        and timerange.stoptype == "date"
+        and exchange.get_option("bounded_ohlcv_history", False)
+    )
+
     with progress_tracker as progress:
         timeframe_task = progress.add_task("Timeframe", total=len(timeframes_with_candletype))
         pair_task = progress.add_task("Downloading data...", total=len(pairs))
@@ -441,6 +449,7 @@ def refresh_backtest_ohlcv_data(
                 # Also skips if only 1 pair/timeframe combination is scheduled for download.
                 if (
                     not no_parallel_download
+                    and not use_bounded_history
                     and (len(pairs) + len(timeframes)) > 2
                     and exchange.get_option("download_data_parallel_quick", True)
                     and (

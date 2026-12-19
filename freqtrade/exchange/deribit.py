@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from itertools import pairwise
 from math import isfinite
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import ccxt
 from pandas import DataFrame, Timedelta, Timestamp
@@ -15,11 +16,14 @@ from freqtrade.data.converter import ohlcv_to_dataframe
 from freqtrade.enums import CandleType, MarginMode, PriceType, RunMode, TradingMode
 from freqtrade.exceptions import (
     ConfigurationError,
+    DDosProtection,
     ExchangeError,
     InvalidOrderException,
     OperationalException,
+    TemporaryError,
 )
 from freqtrade.exchange import Exchange
+from freqtrade.exchange.common import retrier_async
 from freqtrade.exchange.exchange_types import (
     CcxtBalances,
     CcxtOrder,
@@ -48,6 +52,18 @@ def _number(value: Any, name: str) -> Decimal:
     return result
 
 
+def _uses_test_host(endpoint: Any) -> bool:
+    if isinstance(endpoint, dict):
+        return any(_uses_test_host(value) for value in endpoint.values())
+    if not isinstance(endpoint, str):
+        return False
+    try:
+        host = urlsplit(endpoint if "://" in endpoint else f"//{endpoint}").hostname
+    except ValueError:
+        return False
+    return host is not None and host.rstrip(".").lower() == "test.deribit.com"
+
+
 class Deribit(Exchange):
     """Use public data and simulated trading only, never a funded or testnet account."""
 
@@ -61,6 +77,7 @@ class Deribit(Exchange):
         "stop_price_prop": "triggerPrice",
         "order_time_in_force": ["GTC", "IOC", "FOK"],
         "ohlcv_candle_limit": 1000,
+        "bounded_ohlcv_history": True,
         "trades_has_history": True,
         "tickers_have_percentage": False,
         "tickers_have_quoteVolume": False,
@@ -89,6 +106,25 @@ class Deribit(Exchange):
             raise ConfigurationError("Deribit is simulation-only and requires dry_run: true.")
         if exchange_conf.get("demo_trading"):
             raise ConfigurationError("Deribit testnet and demo trading are not supported.")
+        # CCXT can select its testnet from either constructor kwargs or nested
+        # options, independently for the sync and async clients.
+        for section in ("exchange", "ccxt_config", "ccxt_sync_config", "ccxt_async_config"):
+            settings = exchange_conf if section == "exchange" else exchange_conf.get(section)
+            if not isinstance(settings, dict):
+                continue
+            for values in (settings, settings.get("options")):
+                if not isinstance(values, dict):
+                    continue
+                urls = values.get("urls")
+                api = urls.get("api") if isinstance(urls, dict) else None
+                if (
+                    any(values.get(k) for k in ("sandbox", "testnet"))
+                    or _uses_test_host(values.get("hostname"))
+                    or _uses_test_host(api)
+                ):
+                    raise ConfigurationError(
+                        f"Deribit testnet and sandbox are not supported ({section})."
+                    )
         super().build_ft_has(exchange_conf)
 
     def market_is_future(self, market: dict[str, Any]) -> bool:
@@ -109,6 +145,21 @@ class Deribit(Exchange):
             and market.get("quote") in ("USDC", "USDT")
             and super().market_is_tradable(market)
         )
+
+    def validate_stakecurrency(self, stake_currency: str) -> None:
+        if not self._markets:
+            return super().validate_stakecurrency(stake_currency)
+        quotes = sorted({m["quote"] for m in self._markets.values() if self.market_is_tradable(m)})
+        if stake_currency not in quotes:
+            raise ConfigurationError(
+                f"No active Deribit {self.trading_mode} market uses {stake_currency} as quote. "
+                f"Available currencies: {', '.join(quotes) or 'none'}."
+            )
+
+    def infer_historical_price_tick(self) -> bool:
+        # A flat or sparse Deribit sample can contain only coarser prices than
+        # the real grid. It must not widen the stop or limit tick in backtests.
+        return False
 
     def get_contract_size(self, pair: str) -> float | None:
         # The contract specification is real (and remains in the CCXT market), but
@@ -412,13 +463,19 @@ class Deribit(Exchange):
         )
 
     async def _fetch_funding_rate_history(
-        self, pair: str, timeframe: str, limit: int, since_ms: int | None = None
+        self,
+        pair: str,
+        timeframe: str,
+        limit: int,
+        since_ms: int | None = None,
+        *,
+        until_ms: int | None = None,
     ) -> list[list]:
         if timeframe != "1h" or limit < 1:
             raise OperationalException("Deribit realized funding history requires 1h observations.")
         hour = 3_600_000
         rows: dict[int, float] = {}
-        end_ms = dt_ts()
+        end_ms = dt_ts() if until_ms is None else min(dt_ts(), until_ms)
         start = since_ms if since_ms is not None else (end_ms // hour - limit + 1) * hour
         for offset in range(0, limit, 720):
             page_start = start + offset * hour
@@ -525,9 +582,7 @@ class Deribit(Exchange):
                 "Use separately sourced local data for offline replay."
             )
 
-    async def _async_get_candle_history(
-        self, pair: str, timeframe: str, candle_type: CandleType, since_ms: int | None = None
-    ) -> OHLCVResponse:
+    def _require_candle_history(self, pair: str, timeframe: str, candle_type: CandleType) -> None:
         self._require_public_history(pair)
         if timeframe not in self.timeframes:
             raise OperationalException(f"Not a native Deribit timeframe: {timeframe}")
@@ -538,6 +593,11 @@ class Deribit(Exchange):
         )
         if candle_type not in allowed:
             raise OperationalException(f"Unsupported Deribit candle type: {candle_type}")
+
+    async def _async_get_candle_history(
+        self, pair: str, timeframe: str, candle_type: CandleType, since_ms: int | None = None
+    ) -> OHLCVResponse:
+        self._require_candle_history(pair, timeframe, candle_type)
         response = await super()._async_get_candle_history(pair, timeframe, candle_type, since_ms)
         rows = response[3]
         if rows and candle_type != CandleType.FUNDING_RATE:
@@ -547,6 +607,69 @@ class Deribit(Exchange):
             if any(r[0] % 60_000 or (r[0] - anchor) % step for r in rows):
                 raise OperationalException(f"Inconsistent native Deribit candle phase for {pair}.")
         return response
+
+    @retrier_async
+    async def _fetch_bounded_history_page(
+        self, pair: str, timeframe: str, candle_type: CandleType, start: int, end: int, limit: int
+    ) -> list[list]:
+        try:
+            if candle_type == CandleType.FUNDING_RATE:
+                return await self._fetch_funding_rate_history(
+                    pair, timeframe, limit, start, until_ms=end
+                )
+            # CCXT maps 'until' to the venue's end_timestamp. Its default limit
+            # would calculate the end from a 1,000-bar window, not the timerange.
+            return await self._api_async.fetch_ohlcv(
+                pair, timeframe=timeframe, since=start, params={"until": end}
+            )
+        except ccxt.NotSupported as exc:
+            raise OperationalException(f"Deribit does not provide {candle_type} history.") from exc
+        except ccxt.DDoSProtection as exc:
+            raise DDosProtection(exc) from exc
+        except (ccxt.OperationFailed, ccxt.ExchangeError) as exc:
+            raise TemporaryError(f"Cannot download Deribit history for {pair}: {exc}") from exc
+        except ccxt.BaseError as exc:
+            raise OperationalException(
+                f"Cannot download Deribit history for {pair}: {exc}"
+            ) from exc
+
+    async def _async_get_historic_ohlcv(
+        self,
+        pair: str,
+        timeframe: str,
+        since_ms: int,
+        candle_type: CandleType,
+        raise_: bool = False,
+        until_ms: int | None = None,
+    ) -> OHLCVResponse:
+        if until_ms is None:
+            return await super()._async_get_historic_ohlcv(
+                pair, timeframe, since_ms, candle_type, raise_=raise_
+            )
+        self._require_candle_history(pair, timeframe, candle_type)
+        limit = self.ohlcv_candle_limit(timeframe, candle_type, since_ms)
+        width = timeframe_to_msecs(timeframe) * limit
+        rows = []
+        # Use explicit bounded pages even at the tail. Never use the server's
+        # current dates or a latest-candle fast path to fill a historical range.
+        for start in range(since_ms, until_ms, width):
+            try:
+                rows.extend(
+                    await self._fetch_bounded_history_page(
+                        pair, timeframe, candle_type, start, min(until_ms, start + width) - 1, limit
+                    )
+                )
+            except (TemporaryError, OperationalException):
+                if raise_:
+                    raise
+                logger.exception("Unable to fetch bounded Deribit history page for %s.", pair)
+        return (
+            pair,
+            timeframe,
+            candle_type,
+            sorted(rows, key=lambda row: row[0]),
+            self._drop_incomplete_candle(candle_type),
+        )
 
     def _candle_is_final(
         self, last_candle_date: int, timeframe: str, curr_candle_date: int, fetch_start_ms: int

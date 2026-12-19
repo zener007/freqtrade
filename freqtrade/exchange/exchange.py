@@ -1081,6 +1081,10 @@ class Exchange(LoggingMixin):
         """
         return self.markets.get(pair, {}).get("precision", {}).get("amount", None)
 
+    def infer_historical_price_tick(self) -> bool:
+        """Whether backtesting should estimate historic price ticks from OHLCV decimals."""
+        return True
+
     def get_precision_price(self, pair: str) -> float | None:
         """
         Returns the price precision of the exchange.
