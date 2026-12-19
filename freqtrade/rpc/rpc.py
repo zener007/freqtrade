@@ -4,6 +4,7 @@ import logging
 from abc import abstractmethod
 from collections.abc import Generator, Sequence
 from datetime import UTC, date, datetime, timedelta
+from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 import psutil
@@ -1100,6 +1101,11 @@ class RPC:
 
         if self._freqtrade.state == State.STOPPED:
             raise RPCException("trader is not running")
+
+        # An omitted amount means "exit the whole position". An explicit invalid
+        # quantity must not take that branch or cancel an existing order.
+        if amount is not None and (not isfinite(amount) or amount <= 0):
+            raise RPCException("Force-exit amount must be finite and positive.")
 
         with self._freqtrade._exit_lock:
             if trade_id == "all":

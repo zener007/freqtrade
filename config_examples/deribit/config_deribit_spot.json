@@ -1,0 +1,62 @@
+{
+  "max_open_trades": 4,
+  "stake_currency": "USDC",
+  "stake_amount": 50,
+  "tradable_balance_ratio": 0.99,
+  "dry_run": true,
+  "dry_run_wallet": 1000,
+  "db_url": "sqlite://",
+  "trading_mode": "spot",
+  "timeframe": "5m",
+  "strategy": "DeribitSampleStrategy",
+  "exchange": {
+    "name": "deribit",
+    "enable_ws": false,
+    "pair_whitelist": [
+      "BTC/USDC",
+      "ETH/USDC",
+      "SOL/USDC",
+      "XRP/USDC"
+    ],
+    "pair_blacklist": []
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "order_types": {
+    "entry": "limit",
+    "exit": "limit",
+    "stoploss": "market",
+    "stoploss_on_exchange": false
+  },
+  "order_time_in_force": {
+    "entry": "GTC",
+    "exit": "GTC"
+  },
+  "entry_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exit_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "unfilledtimeout": {
+    "entry": 10,
+    "exit": 10,
+    "unit": "minutes"
+  },
+  "initial_state": "stopped",
+  "force_entry_enable": false,
+  "webhook": {
+    "enabled": false
+  },
+  "external_message_consumer": {
+    "enabled": false,
+    "producers": []
+  }
+}

@@ -24,3 +24,5 @@
 | [OkxUS](exchanges.md#okx) | spot | | market, limit |
 | [Bitvavo](exchanges.md#bitvavo) | spot | | ❌ (not available) |
 | [Kucoin](exchanges.md#kucoin) | spot | | market, limit |
+
+**Local simulation extension (not an officially supported exchange):** [Deribit](exchanges.md#deribit-simulation-only) has a separate capability table for native spot, routed spot and linear perpetual simulations. It does not support live trading.

@@ -144,8 +144,18 @@ def ohlcv_fill_up_missing_data(
 
     ohlcv_dict = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
     resample_interval = timeframe_to_resample_freq(timeframe)
-    # Resample to create "NAN" values
-    df = dataframe.resample(resample_interval, on="date").agg(ohlcv_dict)
+    # Preserve a native chart's offset when filling gaps. Re-binning existing 23:00,
+    # 02:00, ... 3h bars at 21:00, 00:00, ... exposes their closes two hours early.
+    # Calendar offsets and inconsistent/jittered input retain their existing behavior.
+    origin: str | pd.Timestamp = "start_day"
+    if resample_interval.endswith("s") and not dataframe.empty:
+        dates = dataframe["date"]
+        first = dates.iloc[0]
+        if first == first.floor("min") and first != first.floor(resample_interval):
+            delta = pd.Timedelta(resample_interval)
+            if ((dates - first) % delta == pd.Timedelta(0)).all():
+                origin = first
+    df = dataframe.resample(resample_interval, on="date", origin=origin).agg(ohlcv_dict)
 
     # Forwardfill close for missing columns
     df["close"] = df["close"].ffill()

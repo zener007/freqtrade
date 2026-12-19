@@ -12,6 +12,7 @@ from freqtrade.exchange.bitvavo import Bitvavo
 from freqtrade.exchange.bybit import Bybit, BybitEU
 from freqtrade.exchange.coinex import Coinex
 from freqtrade.exchange.cryptocom import Cryptocom
+from freqtrade.exchange.deribit import Deribit
 from freqtrade.exchange.exchange_utils import (
     ROUND_DOWN,
     ROUND_UP,

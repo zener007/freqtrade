@@ -1,0 +1,4 @@
+# Only the three reviewed, simulation-only configs belong in source control.
+!/config_deribit_spot.json
+!/config_deribit_spot_usdt.json
+!/config_deribit_futures.json
